@@ -234,42 +234,64 @@ function optsHolders(sel,ph){return '<option value="">'+esc(ph||"Escolha")+'</op
 
 /* ---------- lançamento por voz / texto livre ---------- */
 function norm(s){return String(s||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"")}
-var NUMW={zero:0,dois:2,duas:2,tres:3,quatro:4,cinco:5,seis:6,sete:7,oito:8,nove:9,dez:10,onze:11,doze:12,treze:13,catorze:14,quatorze:14,quinze:15,dezesseis:16,dezessete:17,dezoito:18,dezenove:19,vinte:20,trinta:30,quarenta:40,cinquenta:50,sessenta:60,setenta:70,oitenta:80,noventa:90,cem:100,cento:100,duzentos:200,trezentos:300,quatrocentos:400,quinhentos:500,seiscentos:600,setecentos:700,oitocentos:800,novecentos:900};
-function numPorExtenso(t){
-  var w=t.split(/\s+/),best=null,i=0;
+var NUMW={dois:2,duas:2,tres:3,quatro:4,cinco:5,seis:6,sete:7,oito:8,nove:9,dez:10,onze:11,doze:12,treze:13,catorze:14,quatorze:14,quinze:15,dezesseis:16,dezessete:17,dezoito:18,dezenove:19,vinte:20,trinta:30,quarenta:40,cinquenta:50,sessenta:60,setenta:70,oitenta:80,noventa:90,cem:100,cento:100,duzentos:200,trezentos:300,quatrocentos:400,quinhentos:500,seiscentos:600,setecentos:700,oitocentos:800,novecentos:900,um:1,uma:1};
+function rankN(w){if(w==="mil")return 4;var v=NUMW[w];if(v===undefined)return 0;return v>=100?3:v>=20?2:1}
+/* troca números falados por dígitos: "vinte e cinco reais e cinquenta e sete centavos" -> "25 reais e 57 centavos" */
+function numerosParaDigitos(n){
+  var w=n.split(/\s+/),out=[],i=0;
+  function base(t){return t.replace(/[,.;!?]+$/,"")}
+  function pun(t){var m=/[,.;!?]+$/.exec(t);return m?m[0]:""}
+  function isN(t){return NUMW[t]!==undefined||t==="mil"}
   while(i<w.length){
-    if(NUMW[w[i]]!==undefined||w[i]==="mil"){
-      var tot=0,cur=0,j=i,used=false;
-      while(j<w.length){var x=w[j];
-        if(x==="mil"){tot+=(cur||1)*1000;cur=0;used=true;j++}
-        else if(NUMW[x]!==undefined){cur+=NUMW[x];used=true;j++}
-        else if(x==="e"&&j+1<w.length&&(NUMW[w[j+1]]!==undefined||w[j+1]==="mil"))j++;
-        else break}
-      var v=tot+cur;if(used&&v>0&&(best===null||v>best))best=v;i=j
-    }else i++
+    var b=base(w[i]);
+    if(!isN(b)){out.push(w[i]);i++;continue}
+    var tot=0,cur=0,rk=0,j=i;
+    var take=function(t){if(t==="mil"){tot+=(cur||1)*1000;cur=0;rk=4}else{cur+=NUMW[t];rk=rankN(t)}};
+    take(b);
+    while(j+1<w.length&&!pun(w[j])){
+      var a=base(w[j+1]);
+      if(isN(a)&&((a==="mil"&&cur>0&&tot===0)||(rk===4&&rankN(a)<4))){take(a);j++}
+      else if(a==="e"&&j+2<w.length&&isN(base(w[j+2]))&&rankN(base(w[j+2]))<rk){take(base(w[j+2]));j+=2}
+      else break;
+    }
+    var val=tot+cur,nx=base(w[j+1]||"");
+    if(val===1&&!/^(real|reais|centavo|centavos)$/.test(nx)){out.push(w[i]);i++;continue}
+    out.push(String(val)+pun(w[j]));i=j+1;
   }
-  return best;
+  return out.join(" ");
 }
 var CATREG=[["Combustível",/combustivel|gasolina|diesel|etanol|alcool|abasteci|posto/],["Pedágio",/pedagio|sem parar|conectcar/],
   ["Hospedagem",/hotel|hospedagem|pousada|diaria|airbnb|hostel/],["Alimentação",/almoco|janta|jantar|cafe|lanche|comida|refeicao|restaurante|alimentacao|marmita/],
   ["Instalação / serviço",/instalacao|material|peca|pecas|mao de obra|servico|ajudante|ferramenta/]];
 function interpretar(txt){
-  var n=norm(txt),r={valor:0,cat:"",por:""};
-  var re=/(\d{1,3}(?:\.\d{3})+|\d+)(?:[.,](\d{1,2}))?/g,m,cands=[];
-  while((m=re.exec(txt))){
-    var v=parseBRL(m[0]);if(!(v>0))continue;
-    var depois=n.slice(re.lastIndex,re.lastIndex+9),antes=n.slice(Math.max(0,m.index-4),m.index);
-    cands.push({v:v,moeda:/^\s*(reais|real|conto|pila|\$)/.test(depois)||/r\$\s*$/.test(antes)});
+  var n=norm(txt),r={valor:0,cat:"",por:""},d=numerosParaDigitos(n),H=holders();
+  function esc2(s){return s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}
+  var nomesN=[norm(H[0]),norm(H[1]),"empresa"].filter(Boolean).map(esc2).join("|");
+  var NUM="(\\d{1,3}(?:\\.\\d{3})+|\\d+)",MON="(?:reais|real|conto|contos|pila|pilas)";
+  var fim="(?=\\s*(?:$|[,.;!?]|(?:pagou|paguei|pago|pagamento|"+nomesN+")\\b))";
+  var m,comp=null;
+  if((m=new RegExp(NUM+"(?:,\\d{1,2})?\\s*"+MON+"?\\s*(?:e|com)\\s*(\\d{1,2})\\s*centavos?").exec(d)))comp=parseBRL(m[1])+(+m[2])/100;
+  else if((m=new RegExp(NUM+"\\s*"+MON+"\\s*(?:e|com)\\s*(\\d{2})"+fim).exec(d)))comp=parseBRL(m[1])+(+m[2])/100;
+  else if((m=new RegExp(NUM+"\\s*"+MON+"?\\s*e\\s*meio\\b").exec(d)))comp=parseBRL(m[1])+0.5;
+  if(comp!=null&&comp>0)r.valor=r2(comp);
+  else{
+    var mc=/(?:^|\s)(\d{1,3})\s*centavos?\b/.exec(d),ds=mc?d.replace(mc[0]," "):d;
+    var re=/(\d{1,3}(?:\.\d{3})+|\d+)(?:[.,](\d{1,2}))?/g,mm,cands=[];
+    while((mm=re.exec(ds))){
+      var v=parseBRL(mm[0]);if(!(v>0))continue;
+      var depois=ds.slice(re.lastIndex,re.lastIndex+9),antes=ds.slice(Math.max(0,mm.index-4),mm.index);
+      cands.push({v:v,moeda:/^\s*(reais|real|conto|pila|\$)/.test(depois)||/r\$\s*$/.test(antes)});
+    }
+    if(cands.length){var pick=cands.filter(function(c){return c.moeda})[0];
+      if(!pick)pick=cands.reduce(function(a,c){return c.v>a.v?c:a});r.valor=pick.v}
+    else if(mc)r.valor=r2(+mc[1]/100);
   }
-  if(cands.length){var pick=cands.filter(function(c){return c.moeda})[0];
-    if(!pick)pick=cands.reduce(function(a,c){return c.v>a.v?c:a});r.valor=pick.v}
-  else{var pe=numPorExtenso(n);if(pe)r.valor=pe}
   for(var i=0;i<CATREG.length;i++)if(CATREG[i][1].test(n)){r.cat=CATREG[i][0];break}
-  var H=holders();
-  for(var k=0;k<2;k++){var nm=norm(H[k]);if(nm&&new RegExp("(^|\\s)"+nm.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"(\\s|$|[,.])").test(n)){r.por=H[k];break}}
+  for(var k=0;k<2;k++){var nm=norm(H[k]);if(nm&&new RegExp("(^|\\s)"+esc2(nm)+"(\\s|$|[,.])").test(n)){r.por=H[k];break}}
   if(!r.por&&/(^|\s)empresa(\s|$|[,.])/.test(n))r.por=EMP;
   return r;
 }
+
 /* ---- voz de um toque ---- */
 var V={mode:null,on:false,buf:"",partial:"",api:null,rec:null,stopT:null,err:""};
 function setLive(){
