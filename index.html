@@ -85,6 +85,9 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;st
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:.88rem;z-index:9;max-width:90vw;display:none}
 
 h1,h2,h3,.money,.tile .v,.part .v,.pay b,.row.total .r{font-weight:700}
+
+.micbtn{display:flex;align-items:center;justify-content:center;gap:10px;min-height:64px;font-size:1.05rem}
+.micbtn[aria-pressed="true"]{background:var(--bad);color:var(--surface)}
 </style>
 </head>
 <body>
@@ -153,21 +156,28 @@ function statusPill(){
   if(n)return '<span class="pill warn">'+(S.syncing?"Enviando…":(S.offline?"Sem sinal · ":"")+n+" pendente"+(n>1?"s":""))+'</span>';
   return S.offline?'<span class="pill warn">Sem sinal</span>':'<span class="pill">Sincronizado</span>';
 }
+function pinMsg(){
+  var e=S.syncErr;if(!e)return"Não consegui entrar. Tente de novo.";
+  if(e.type==="server")return e.msg;
+  if(e.type==="parse")return"O servidor respondeu algo inesperado. Confira se a implantação no Google está com acesso para \"Qualquer pessoa\" e se o endereço no config.js é o da implantação mais recente.";
+  return"Não consegui falar com o servidor ("+e.msg+"). Confira o endereço no config.js e se a implantação está com acesso para \"Qualquer pessoa\".";
+}
 function sync(){
   if(S.syncing||!S.pin||!API)return Promise.resolve(false);
-  S.syncing=true;
+  S.syncing=true;S.syncErr=null;
   var sent=S.outbox.slice(),ctrl=typeof AbortController!=="undefined"?new AbortController():null,to=setTimeout(function(){if(ctrl)ctrl.abort()},25000);
   return fetch(API,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({pin:S.pin,ops:sent}),signal:ctrl?ctrl.signal:undefined,redirect:"follow"})
     .then(function(r){return r.json()})
     .then(function(r){
       clearTimeout(to);S.syncing=false;
       if(r.error==="pin"){S.pin=null;lsSet("acerto.pin","");S.pinErr="Código incorreto.";S.loaded=false;render();return false}
-      if(r.error){S.offline=false;toast(r.error);render();return false}
+      if(r.error){S.offline=false;S.syncErr={type:"server",msg:String(r.error)};toast(r.error);render();return false}
       S.base=r.state;S.outbox=S.outbox.filter(function(o){return sent.indexOf(o)<0});
       (r.results||[]).forEach(function(x){if(x&&x.error)toast("Um lançamento foi recusado: "+x.error)});
       S.offline=false;S.loaded=true;persist();recompute();render();return true;
     })
-    .catch(function(){clearTimeout(to);S.syncing=false;S.offline=true;render();return false});
+    .catch(function(err){clearTimeout(to);S.syncing=false;S.offline=true;
+      S.syncErr={type:(err&&err.name==="SyntaxError")?"parse":"net",msg:(err&&err.name==="AbortError")?"demorou demais para responder":String((err&&err.message)||err)};render();return false});
 }
 function act(action,p,okMsg){
   var op={type:action,opId:uid("o")};
@@ -260,17 +270,86 @@ function interpretar(txt){
   if(!r.por&&/(^|\s)empresa(\s|$|[,.])/.test(n))r.por=EMP;
   return r;
 }
+/* ---- voz de um toque ---- */
+var V={mode:null,on:false,buf:"",partial:"",api:null,rec:null,stopT:null,err:""};
+function setLive(){
+  var b=document.querySelector("[data-mic]"),l=document.getElementById("vlive");
+  if(b){b.setAttribute("aria-pressed",V.on?"true":"false");var sp=b.querySelector("span");if(sp)sp.textContent=V.on?"Ouvindo… toque para parar":"Falar o gasto"}
+  if(l)l.textContent=V.on?(V.partial||"Pode falar. Ex.: combustível 380 reais, Ana pagou"):"";
+}
+function voiceDone(){var t=(V.buf||"").trim();V.buf="";V.partial="";V.on=false;setLive();if(t)handleFala(t,false)}
+function cancelConf(silent){if(S.conf){clearInterval(S.conf.timer);S.conf=null;if(!silent)render()}}
+function startConf(c){
+  cancelConf(true);
+  if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+  c.t=5;S.conf=c;render();
+  c.timer=setInterval(function(){c.t--;var el=document.getElementById("cdn");if(el)el.textContent=c.t;if(c.t<=0)confOk()},1000);
+}
+function confOk(){
+  var c=S.conf;if(!c)return;clearInterval(c.timer);S.conf=null;
+  var sv=current();if(!sv||sv.id!==c.servicoId||sv.status==="fechado"){render();return}
+  act("addGasto",{servicoId:sv.id,categoria:c.cat,descricao:c.desc,valor:r2(c.valor),pagoPor:c.por,data:S.form.data||today()},"Lançado: "+brl(c.valor)+" · "+c.cat).then(function(){render()});
+}
+function handleFala(txt,auto){
+  var sv=current();if(!sv||sv.status==="fechado")return;
+  var r=interpretar(txt),eu=r.por||(holders().indexOf(S.eu)>=0?S.eu:""),falta=[];
+  if(!(r.valor>0))falta.push("valor");if(!r.cat)falta.push("categoria");if(!eu)falta.push("quem pagou");
+  if(falta.length){
+    if(auto)return;
+    S.form.valor=r.valor>0?String(r.valor).replace(".",","):"";S.form.cat=r.cat||"";if(r.por){S.eu=r.por;lsSet("acerto.eu",r.por)}
+    S.form.desc=txt.slice(0,80);S.form.fala="";cancelConf(true);render();
+    toast("Entendi parte. Falta escolher: "+falta.join(", ")+".");return;
+  }
+  if(r.por){S.eu=r.por;lsSet("acerto.eu",r.por)}
+  S.form.fala="";S.form.valor="";S.form.cat="";S.form.desc="";
+  startConf({servicoId:sv.id,valor:r.valor,cat:r.cat,por:eu,desc:txt.slice(0,80)});
+}
 function falar(){
   var el=document.getElementById("ffala"),txt=(el?el.value:"").trim();
   if(!txt){toast("Fale ou escreva o gasto primeiro.");return}
-  var r=interpretar(txt),falta=[];
-  S.form.valor="";S.form.cat="";
-  if(r.valor>0)S.form.valor=String(r.valor).replace(".",",");else falta.push("valor");
-  if(r.cat)S.form.cat=r.cat;else falta.push("categoria");
-  if(r.por){S.eu=r.por;lsSet("acerto.eu",r.por)}else if(holders().indexOf(S.eu)<0)falta.push("quem pagou");
-  S.form.desc=txt.slice(0,80);S.form.fala="";
-  render();
-  toast(falta.length?"Entendi parte. Falta escolher: "+falta.join(", ")+".":"Confira e toque em Lançar gasto.");
+  handleFala(txt,false);
+}
+function confHtml(){
+  var c=S.conf;if(!c)return"";
+  return '<div class="card"><h3>Confirmar lançamento</h3><div class="pay"><b>'+brl(c.valor)+'</b> · '+esc(c.cat)+'<br>pago por '+esc(c.por)+'</div>'+
+    (c.desc?'<div class="small muted">“'+esc(c.desc)+'”</div>':'')+
+    '<div class="grid2"><button class="btn ghost" data-confcancel="1">Cancelar</button><button class="btn" data-confok="1">Lançar agora (<span id="cdn">'+c.t+'</span>)</button></div></div>';
+}
+function voiceHtml(){
+  var mic="";
+  if(V.mode)mic='<button type="button" class="btn micbtn" data-mic="1" aria-pressed="'+(V.on?"true":"false")+'"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>'+(V.on?"Ouvindo… toque para parar":"Falar o gasto")+'</span></button><div class="small muted" id="vlive" style="min-height:1.3em"></div>';
+  return '<div class="card"><h3>Lançar por voz</h3>'+mic+
+    '<div><label for="ffala">'+(V.mode?"Ou digite aqui":"Digite aqui ou use o microfone do teclado")+'</label><div style="display:flex;gap:8px"><input id="ffala" data-f="fala" placeholder="Ex.: combustível 380 reais, Ana pagou" value="'+esc(S.form.fala||"")+'"><button type="button" class="btn sm" data-falar="1">Preencher</button></div>'+
+    '<div class="small muted" style="margin-top:4px">Sem dizer quem pagou, vale a última pessoa escolhida neste celular. Antes de lançar, o app mostra o resumo e espera 5 segundos.</div></div></div>';
+}
+function micClick(){
+  if(V.on){
+    if(V.mode==="claude"&&V.api){V.api.stop()}else if(V.rec){try{V.rec.stop()}catch(e){}}
+    return;
+  }
+  cancelConf(true);V.buf="";V.partial="";V.err="";
+  if(V.mode==="claude"){
+    V.api.start({language:"pt"}).then(null,function(e){
+      V.on=false;setLive();var c=e&&e.code;
+      if(c==="not_granted")toast("Microfone não permitido. Digite o gasto.");
+      else if(c!=="stopped"&&c!=="dismissed")toast("Voz indisponível agora. Digite o gasto.");
+    });
+  }else if(V.mode==="web"){
+    var SR=window.SpeechRecognition||window.webkitSpeechRecognition,r=new SR();V.rec=r;
+    r.lang="pt-BR";r.interimResults=true;r.continuous=false;r.maxAlternatives=1;
+    r.onstart=function(){V.on=true;setLive()};
+    r.onresult=function(e){var t="",fin="";for(var i=e.resultIndex;i<e.results.length;i++){var x=e.results[i][0].transcript;t+=x;if(e.results[i].isFinal)fin+=x}V.partial=t;if(fin)V.buf=fin;setLive()};
+    r.onerror=function(e){var c=e&&e.error;V.err=c||"erro";
+      if(c==="not-allowed"||c==="service-not-allowed")toast("Permita o microfone para falar o gasto.");
+      else if(c==="network")toast("Sem internet: digite o gasto.");
+      else if(c==="no-speech")toast("Não ouvi nada. Toque e tente de novo.");
+      else if(c!=="aborted")toast("Não consegui ouvir. Digite o gasto.")};
+    r.onend=function(){V.rec=null;if(!V.buf&&V.partial&&!V.err)V.buf=V.partial;V.err="";voiceDone()};
+    try{r.start()}catch(e){toast("Não consegui abrir o microfone.")}
+  }
+}
+function voiceInit(){
+  if(window.SpeechRecognition||window.webkitSpeechRecognition)V.mode="web";
 }
 
 /* ---------- telas ---------- */
@@ -289,9 +368,8 @@ function viewLancar(){
   if(c.fechado){h+='<div class="note">Este serviço está fechado. Para lançar mais gastos, reabra em Fechamento.</div>'}
   else{
     var eu=H.indexOf(S.eu)>=0?S.eu:null;
+    h+=confHtml()+voiceHtml();
     h+='<form class="card" id="fgasto" autocomplete="off"><h3>Novo gasto</h3>'+
-      '<div><label for="ffala">Falar o gasto</label><div style="display:flex;gap:8px"><input id="ffala" data-f="fala" placeholder="Ex.: combustível 380 reais, Ana pagou" value="'+esc(S.form.fala||"")+'"><button type="button" class="btn sm" data-falar="1">Preencher</button></div>'+
-      '<div class="small muted" style="margin-top:4px">Toque no microfone do teclado e fale. Depois confira os campos abaixo.</div></div>'+
       '<div><label for="fv">Valor (R$)</label><input id="fv" class="money" data-f="valor" inputmode="decimal" placeholder="0,00" value="'+esc(S.form.valor)+'"></div>'+
       '<div><label>Categoria</label><div class="chips">'+CATS.map(function(k){return '<button type="button" class="chip" data-cat="'+esc(k)+'" aria-pressed="'+(S.form.cat===k)+'">'+esc(k)+'</button>'}).join("")+'</div></div>'+
       '<div><label>Quem pagou</label><div class="chips">'+H.map(function(n){return '<button type="button" class="chip" data-eu="'+esc(n)+'" aria-pressed="'+(eu===n)+'">'+esc(n)+'</button>'}).join("")+'</div>'+
@@ -406,7 +484,7 @@ function render(){
   app.innerHTML=S.tab==="lancar"?viewLancar():S.tab==="fechamento"?viewFechamento():viewServicos();
   Array.prototype.forEach.call(nav.querySelectorAll("button"),function(b){if(b.dataset.tab===S.tab)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")});
 }
-function go(tab){S.tab=tab;S.confirmDel=null;render();window.scrollTo(0,0)}
+function go(tab){cancelConf(true);S.tab=tab;S.confirmDel=null;render();window.scrollTo(0,0)}
 
 /* ---------- eventos ---------- */
 var app=document.getElementById("app");
@@ -415,11 +493,12 @@ app.addEventListener("focusout",function(){if(S.pending)setTimeout(function(){va
 app.addEventListener("input",function(e){
   var t=e.target,f=t.dataset&&t.dataset.f;if(!f)return;
   if(f==="valor"||f==="desc"||f==="data"||f==="fala")S.form[f]=t.value;
+  if(f==="fala"){cancelConf(true);clearTimeout(S.fT);S.fT=setTimeout(function(){var v=(S.form.fala||"").trim();if(v)handleFala(v,true)},2000)}
   if(f==="rest"){var sv=current();S.form.rest=t.value;if(S.form.restFor!==sv.id){S.form.restFor=sv.id;S.form.restPor=""}}
 });
 app.addEventListener("change",function(e){
   var t=e.target,f=t.dataset&&t.dataset.f;if(!f)return;
-  if(f==="sel"){t.blur();S.sel=t.value;lsSet("acerto.sel",t.value);S.confirmDel=null;render()}
+  if(f==="sel"){cancelConf(true);t.blur();S.sel=t.value;lsSet("acerto.sel",t.value);S.confirmDel=null;render()}
   if(f==="restPor"){var sv0=current();if(S.form.restFor!==sv0.id){S.form.restFor=sv0.id;S.form.rest=null}S.form.restPor=t.value;if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();t.blur();render()}
   if(f==="divA"){var sv=current();if(!sv)return;var p=Math.max(0,Math.min(100,Math.round(parseFloat(t.value)||0)));
     t.blur();act("updateServico",{id:sv.id,fields:{divisaoA:p}},"Divisão salva")}
@@ -428,6 +507,9 @@ app.addEventListener("click",function(e){
   var t=e.target.closest("button");if(!t)return;
   if(t.dataset.go){go(t.dataset.go);return}
   if(t.dataset.falar!==undefined){falar();return}
+  if(t.dataset.mic){micClick();return}
+  if(t.dataset.confok){confOk();return}
+  if(t.dataset.confcancel){cancelConf();return}
   if(t.dataset.cat!==undefined){S.form.cat=S.form.cat===t.dataset.cat?"":t.dataset.cat;render();return}
   if(t.dataset.eu!==undefined){S.eu=t.dataset.eu;lsSet("acerto.eu",S.eu);render();return}
   if(t.dataset.open){S.sel=t.dataset.open;lsSet("acerto.sel",S.sel);go("lancar");return}
@@ -449,7 +531,7 @@ app.addEventListener("submit",function(e){
   e.preventDefault();var id=e.target.id;
   if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
   if(id==="fpin"){S.pin=document.getElementById("pin").value.trim();S.pinErr="";S.loaded=!!S.base;render();
-    sync().then(function(ok){if(ok){lsSet("acerto.pin",S.pin);render()}else if(S.pin){S.pin=null;S.pinErr="Sem conexão com o servidor. O primeiro acesso precisa de internet.";S.loaded=false;render()}});return}
+    sync().then(function(ok){if(ok){lsSet("acerto.pin",S.pin);render()}else if(S.pin){S.pin=null;S.pinErr=pinMsg();S.loaded=false;render()}});return}
   if(id==="fgasto"){
     var sv=current(),v=parseBRL(S.form.valor);
     if(!(v>0)){toast("Informe o valor do gasto.");return}
@@ -477,7 +559,7 @@ app.addEventListener("submit",function(e){
 });
 
 /* ---------- início ---------- */
-S.pin=lsGet("acerto.pin")||null;S.eu=lsGet("acerto.eu");S.sel=lsGet("acerto.sel");
+S.pin=lsGet("acerto.pin")||null;S.eu=lsGet("acerto.eu");S.sel=lsGet("acerto.sel");voiceInit();
 S.base=jget("acerto.base",null);S.outbox=jget("acerto.outbox",[]);
 S.loaded=!!S.base;recompute();render();
 if(S.pin)sync();
