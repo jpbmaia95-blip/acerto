@@ -62,6 +62,8 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 .item .amt{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
 .link{background:none;border:0;color:var(--muted);font:inherit;font-size:.8rem;text-decoration:underline;cursor:pointer;padding:4px 0}
 .link.danger{color:var(--bad)}
+.btn.danger{background:var(--bad);color:#fff;border-color:var(--bad)}
+.acts{display:flex;flex-direction:column;gap:4px;align-items:flex-end}
 .bar{height:8px;border-radius:4px;background:var(--bg);overflow:hidden}
 .bar>i{display:block;height:100%;background:var(--accent);border-radius:4px}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -105,7 +107,7 @@ h1,h2,h3,.money,.tile .v,.part .v,.pay b,.row.total .r{font-weight:700}
 var CATS=["Combustível","Pedágio","Hospedagem","Alimentação","Instalação / serviço","Outros"];
 var EMP="Empresa";
 var S={cfg:null,servicos:[],gastos:[],loaded:false,pin:null,pinErr:"",tab:"lancar",sel:null,eu:null,
-  form:{valor:"",desc:"",cat:"",data:"",rest:null,restPor:"",restFor:null,fala:""},confirmDel:null,busy:false,pending:false,err:"",base:null,outbox:[],syncing:false,offline:false};
+  form:{valor:"",desc:"",cat:"",data:"",rest:null,restPor:"",restFor:null,fala:""},confirmDel:null,confirmSv:null,showArq:false,busy:false,pending:false,err:"",base:null,outbox:[],syncing:false,offline:false};
 
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
 function brl(n){return (Number(n)||0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}
@@ -136,12 +138,15 @@ function applyLocal(st,op){
     st.servicos.forEach(function(s){if(ren[s.entradaPor])s.entradaPor=ren[s.entradaPor];if(ren[s.restantePor])s.restantePor=ren[s.restantePor]});
   }else if(op.type==="addServico"){
     if(!st.servicos.some(function(s){return s.id===d.id}))
-      st.servicos.push({id:d.id,nome:d.nome,valorTotal:d.valorTotal,entradaPct:d.entradaPct,entradaPor:d.entradaPor,divisaoA:d.divisaoA,status:"aberto",restanteValor:null,restantePor:"",criadoEm:d.criadoEm});
+      st.servicos.push({id:d.id,nome:d.nome,valorTotal:d.valorTotal,entradaPct:d.entradaPct,entradaValor:d.entradaValor,arquivado:false,entradaPor:d.entradaPor,divisaoA:d.divisaoA,status:"aberto",restanteValor:null,restantePor:"",criadoEm:d.criadoEm});
   }else if(op.type==="updateServico"){
     st.servicos.forEach(function(s){if(s.id===d.id){for(var k in d.fields)s[k]=d.fields[k]}});
   }else if(op.type==="addGasto"){
     if(!st.gastos.some(function(g){return g.id===d.id}))
       st.gastos.push({id:d.id,servicoId:d.servicoId,data:d.data,categoria:d.categoria,descricao:d.descricao||"",valor:d.valor,pagoPor:d.pagoPor,criadoEm:d.criadoEm,_pend:true});
+  }else if(op.type==="deleteServico"){
+    st.servicos=st.servicos.filter(function(s){return s.id!==d.id});
+    st.gastos=st.gastos.filter(function(g){return g.servicoId!==d.id});
   }else if(op.type==="delGasto"){
     st.gastos=st.gastos.filter(function(g){return g.id!==d.id});
   }
@@ -197,8 +202,9 @@ function act(action,p,okMsg){
 /* ---------- cálculo ---------- */
 function calc(sv,ov){
   var gs=S.gastos.filter(function(g){return g.servicoId===sv.id});
+  var nGastos=gs.length;
   var gastos=r2(gs.reduce(function(a,g){return a+g.valor},0));
-  var entrada=r2(sv.valorTotal*sv.entradaPct/100);
+  var entrada=sv.entradaValor!=null?r2(sv.entradaValor):r2(sv.valorTotal*sv.entradaPct/100);
   var restPrev=r2(sv.valorTotal-entrada);
   var fechado=sv.status==="fechado";
   var restante=fechado?r2(sv.restanteValor!=null?sv.restanteValor:restPrev):(ov&&ov.restante!=null?r2(ov.restante):restPrev);
@@ -207,7 +213,7 @@ function calc(sv,ov){
   var liquido=r2(total-gastos);
   var parteA=r2(liquido*sv.divisaoA/100),parteB=r2(liquido-parteA);
   var byCat={};gs.forEach(function(g){byCat[g.categoria]=r2((byCat[g.categoria]||0)+g.valor)});
-  return {gs:gs,gastos:gastos,entrada:entrada,restPrev:restPrev,restante:restante,recebido:recebido,total:total,liquido:liquido,
+  return {gs:gs,nGastos:nGastos,gastos:gastos,entrada:entrada,restPrev:restPrev,restante:restante,recebido:recebido,total:total,liquido:liquido,
     caixa:r2(recebido-gastos),parteA:parteA,parteB:parteB,byCat:byCat,fechado:fechado}
 }
 /* Quem recebeu, quem pagou e quem transfere quanto para quem */
@@ -227,8 +233,10 @@ function acerto(sv,c,restPor){
 }
 function current(){
   if(!S.servicos.length)return null;
-  var f=S.servicos.filter(function(s){return s.id===S.sel})[0];if(f)return f;
-  return S.servicos.filter(function(s){return s.status!=="fechado"})[0]||S.servicos[0];
+  var at=S.servicos.filter(function(s){return !s.arquivado});
+  if(!at.length)return null;
+  var f=at.filter(function(s){return s.id===S.sel})[0];if(f)return f;
+  return at.filter(function(s){return s.status!=="fechado"})[0]||at[0];
 }
 function optsHolders(sel,ph){return '<option value="">'+esc(ph||"Escolha")+'</option>'+holders().map(function(h){return '<option value="'+esc(h)+'"'+(h===sel?" selected":"")+'>'+esc(h)+'</option>'}).join("")}
 
@@ -376,7 +384,7 @@ function voiceInit(){
 
 /* ---------- telas ---------- */
 function head(sv){
-  var opts=S.servicos.map(function(s){return '<option value="'+esc(s.id)+'"'+(s.id===sv.id?" selected":"")+'>'+esc(s.nome)+(s.status==="fechado"?" (fechado)":"")+'</option>'}).join("");
+  var opts=S.servicos.filter(function(s){return !s.arquivado}).map(function(s){return '<option value="'+esc(s.id)+'"'+(s.id===sv.id?" selected":"")+'>'+esc(s.nome)+(s.status==="fechado"?" (fechado)":"")+'</option>'}).join("");
   return '<div class="card"><div class="top"><h1>Acerto de Serviço</h1>'+statusPill()+'</div><div><label for="selsv">Serviço</label><select id="selsv" data-f="sel">'+opts+'</select></div></div>';
 }
 function viewLancar(){
@@ -431,7 +439,7 @@ function viewFechamento(){
   var h=head(sv);
   h+='<div class="card"><div class="top"><h2>'+esc(sv.nome)+'</h2><span class="pill'+(open?" warn":"")+'">'+(open?"Em andamento":"Fechado")+'</span></div>'+
     '<div class="row"><span class="l">Valor do serviço</span><span class="r">'+brl(sv.valorTotal)+'</span></div>'+
-    '<div class="row"><span class="l">Entrada ('+sv.entradaPct+'%) · recebida por '+esc(sv.entradaPor||"—")+'</span><span class="r">'+brl(c.entrada)+'</span></div>'+
+    '<div class="row"><span class="l">Entrada recebida por '+esc(sv.entradaPor||"—")+'</span><span class="r">'+brl(c.entrada)+'</span></div>'+
     '<div class="row"><span class="l">Restante '+(open?"a receber":"recebido")+'</span><span class="r">'+brl(c.restante)+'</span></div>'+
     '<div class="row"><span class="l">Gastos</span><span class="r">− '+brl(c.gastos)+'</span></div>'+
     '<div class="row total"><span>Saldo líquido'+(open?" (previsto)":"")+'</span><span class="r'+(c.liquido<0?" neg":"")+'">'+brl(c.liquido)+'</span></div></div>';
@@ -454,27 +462,59 @@ function viewFechamento(){
       '<div><label for="rp">Quem recebeu o restante</label><select id="rp" data-f="restPor">'+optsHolders(restPor)+'</select></div>'+
       '<button class="btn" data-fechar="1">Fechar serviço</button></div>';
   }else h+='<div class="card"><button class="btn ghost" data-reabrir="1">Reabrir serviço</button></div>';
+  if(open){
+    h+='<form class="card" id="fvals" autocomplete="off"><h3>Corrigir valores do serviço</h3>'+
+      '<div><label for="ev">Valor do serviço (R$)</label><input id="ev" data-f="vprev" inputmode="decimal" value="'+esc(String(sv.valorTotal).replace(".",","))+'"></div>'+
+      '<div><label for="ee">Valor da entrada, em reais (R$)</label><input id="ee" data-f="vprev" inputmode="decimal" value="'+esc(String(c.entrada).replace(".",","))+'"></div>'+
+      '<div class="small muted" id="vprev"></div>'+
+      '<button class="btn ghost" type="submit">Salvar valores</button></form>';
+  }
+  h+='<div class="card"><h3>Arquivar</h3><div class="small muted">Tira este acerto da lista principal sem apagar nada. Dá para restaurar depois em Serviços.</div>'+
+    '<button class="btn ghost" data-arq="'+esc(sv.id)+'">Arquivar este serviço</button></div>';
   return h;
+}
+function pctBtns(tot,ent){
+  return '<div class="chips">'+[30,40,50,60,70].map(function(p){return '<button type="button" class="chip" data-pct="'+p+'" data-tot="'+tot+'" data-ent="'+ent+'">'+p+'%</button>'}).join("")+'</div>';
+}
+function prevHtml(vt,ev){
+  if(!(vt>0))return "Informe o valor do serviço.";
+  if(!(ev>=0))return "Informe o valor da entrada.";
+  if(ev>vt)return "A entrada não pode ser maior que o valor do serviço.";
+  return "Entrada: "+brl(ev)+" · falta receber no final: "+brl(r2(vt-ev));
+}
+function updPrev(tot,ent,out){
+  var o=document.getElementById(out);if(!o)return;
+  o.textContent=prevHtml(parseBRL(document.getElementById(tot).value),parseBRL(document.getElementById(ent).value));
 }
 function viewServicos(){
   var N=nomes(),c0=S.cfg||{},h='';
   h+='<div class="card"><h1>Serviços</h1>';
-  if(!S.servicos.length)h+='<div class="empty">Nenhum serviço ainda.</div>';
-  S.servicos.forEach(function(s){var c=calc(s);
+    var ativos=S.servicos.filter(function(s){return !s.arquivado}),arq=S.servicos.filter(function(s){return s.arquivado});
+  if(!ativos.length)h+='<div class="empty">Nenhum serviço ativo.</div>';
+  ativos.forEach(function(s){var c=calc(s);
     h+='<div class="item"><div class="main"><div class="t">'+esc(s.nome)+'</div><div class="s">'+(c.fechado?"Fechado":"Em andamento")+' · '+brl(s.valorTotal)+' · gastos '+brl(c.gastos)+'</div></div>'+
       '<div><button class="btn sm ghost" data-open="'+esc(s.id)+'">Abrir</button></div></div>'});
   h+='</div>';
+  if(arq.length){
+    h+='<div class="card"><div class="top"><h3>Arquivados ('+arq.length+')</h3><button class="link" data-toggarq="1">'+(S.showArq?"Esconder":"Mostrar")+'</button></div>';
+    if(S.showArq)arq.forEach(function(s){var c=calc(s);
+      h+='<div class="item"><div class="main"><div class="t">'+esc(s.nome)+'</div><div class="s">'+(c.fechado?"Fechado":"Em andamento")+' · '+brl(s.valorTotal)+' · gastos '+brl(c.gastos)+'</div>'+
+        (S.confirmSv===s.id?'<div class="small" style="color:var(--bad);margin-top:6px">Isso apaga o serviço'+(c.nGastos===0?'':c.nGastos===1?' e o gasto dele':' e os '+c.nGastos+' gastos dele')+'. Não tem volta.</div>':'')+'</div>'+
+        '<div class="acts"><button class="btn sm ghost" data-unarq="'+esc(s.id)+'">Restaurar</button>'+
+        (S.confirmSv===s.id?'<button class="btn sm danger" data-delsvok="'+esc(s.id)+'">Excluir de vez</button><button class="link" data-delsvno="1">Cancelar</button>':'<button class="link danger" data-delsv="'+esc(s.id)+'">Excluir</button>')+'</div></div>'});
+    h+='</div>';
+  }
   h+='<form class="card" id="fnovo" autocomplete="off"><h3>Novo serviço</h3>'+
     '<div><label for="nn">Nome (cliente / serviço)</label><input id="nn" required placeholder="Ex.: Instalação – Cliente A"></div>'+
-    '<div><label for="nv">Valor total do serviço (R$)</label><input id="nv" required inputmode="decimal" placeholder="0,00"></div>'+
-    '<div class="grid2"><div><label for="ne">Entrada (%)</label><input id="ne" type="number" min="0" max="100" value="'+(c0.entradaPct!=null?c0.entradaPct:50)+'"></div>'+
-    '<div><label for="nd">% de '+esc(N[0])+'</label><input id="nd" type="number" min="0" max="100" value="'+(c0.divisaoA!=null?c0.divisaoA:50)+'"></div></div>'+
+    '<div><label for="nv">Valor total do serviço (R$)</label><input id="nv" required inputmode="decimal" placeholder="0,00" data-f="nprev"></div>'+
+    '<div><label for="ne">Valor da entrada, em reais (R$)</label><input id="ne" required inputmode="decimal" placeholder="0,00" data-f="nprev"></div>'+
+    '<div class="small muted" id="nprev">Informe o valor do serviço e da entrada.</div>'+
+    '<div><label for="nd">% de '+esc(N[0])+' na divisão do saldo</label><input id="nd" type="number" min="0" max="100" value="'+(c0.divisaoA!=null?c0.divisaoA:50)+'"></div>'+
     '<div><label for="np">Quem recebeu a entrada</label><select id="np" required>'+optsHolders("")+'</select></div>'+
     '<button class="btn" type="submit">Criar serviço</button></form>';
   h+='<form class="card" id="fcfg" autocomplete="off"><h3>Sócios e padrões</h3>'+
     '<div class="grid2"><div><label for="c1">Sócio 1</label><input id="c1" required value="'+esc(N[0])+'"></div><div><label for="c2">Sócio 2</label><input id="c2" required value="'+esc(N[1])+'"></div></div>'+
-    '<div class="grid2"><div><label for="c3">Entrada padrão (%)</label><input id="c3" type="number" min="0" max="100" value="'+(c0.entradaPct!=null?c0.entradaPct:50)+'"></div>'+
-    '<div><label for="c4">% padrão do sócio 1</label><input id="c4" type="number" min="0" max="100" value="'+(c0.divisaoA!=null?c0.divisaoA:50)+'"></div></div>'+
+    '<div><label for="c4">% padrão do sócio 1</label><input id="c4" type="number" min="0" max="100" value="'+(c0.divisaoA!=null?c0.divisaoA:50)+'"></div>'+
     '<button class="btn ghost" type="submit">Salvar</button></form>';
   return h;
 }
@@ -482,8 +522,7 @@ function viewSetup(){
   return '<form class="card" id="fsetup" autocomplete="off"><h1>Acerto de Serviço</h1>'+
     '<p class="muted" style="margin:0">Configuração inicial, só uma vez. Dá para mudar depois na aba Serviços.</p>'+
     '<div class="grid2"><div><label for="s1">Nome do sócio 1</label><input id="s1" required></div><div><label for="s2">Nome do sócio 2</label><input id="s2" required></div></div>'+
-    '<div class="grid2"><div><label for="s3">Entrada padrão (%)</label><input id="s3" type="number" min="0" max="100" value="50"></div>'+
-    '<div><label for="s4">% padrão do sócio 1</label><input id="s4" type="number" min="0" max="100" value="50"></div></div>'+
+    '<div><label for="s4">% padrão do sócio 1</label><input id="s4" type="number" min="0" max="100" value="50"></div>'+
     '<button class="btn" type="submit">Começar</button></form>';
 }
 function viewPin(){
@@ -506,7 +545,7 @@ function render(){
   app.innerHTML=S.tab==="lancar"?viewLancar():S.tab==="fechamento"?viewFechamento():viewServicos();
   Array.prototype.forEach.call(nav.querySelectorAll("button"),function(b){if(b.dataset.tab===S.tab)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")});
 }
-function go(tab){cancelConf(true);S.tab=tab;S.confirmDel=null;render();window.scrollTo(0,0)}
+function go(tab){cancelConf(true);S.tab=tab;S.confirmDel=null;S.confirmSv=null;render();window.scrollTo(0,0)}
 
 /* ---------- eventos ---------- */
 var app=document.getElementById("app");
@@ -516,6 +555,8 @@ app.addEventListener("input",function(e){
   var t=e.target,f=t.dataset&&t.dataset.f;if(!f)return;
   if(f==="valor"||f==="desc"||f==="data"||f==="fala")S.form[f]=t.value;
   if(f==="fala"){cancelConf(true);clearTimeout(S.fT);S.fT=setTimeout(function(){var v=(S.form.fala||"").trim();if(v)handleFala(v,true)},2000)}
+  if(f==="nprev")updPrev("nv","ne","nprev");
+  if(f==="vprev")updPrev("ev","ee","vprev");
   if(f==="rest"){var sv=current();S.form.rest=t.value;if(S.form.restFor!==sv.id){S.form.restFor=sv.id;S.form.restPor=""}}
 });
 app.addEventListener("change",function(e){
@@ -546,6 +587,17 @@ app.addEventListener("click",function(e){
     act("updateServico",{id:sv.id,fields:{status:"fechado",restanteValor:r2(rv),restantePor:por,fechadoEm:Date.now(),liquido:c.liquido,parte1:c.parteA,parte2:c.parteB,acerto:txt}},"Serviço fechado")
       .then(function(ok){if(ok){S.form.rest=null;S.form.restPor="";S.form.restFor=null}});
     return}
+  if(t.dataset.pct){
+    var tt=document.getElementById(t.dataset.tot),ee=document.getElementById(t.dataset.ent),tv=parseBRL(tt.value);
+    if(!(tv>0)){toast("Informe primeiro o valor do serviço.");return}
+    ee.value=String(r2(tv*parseFloat(t.dataset.pct)/100)).replace(".",",");
+    updPrev(t.dataset.tot,t.dataset.ent,t.dataset.tot==="nv"?"nprev":"vprev");return}
+  if(t.dataset.arq){S.confirmSv=null;act("updateServico",{id:t.dataset.arq,fields:{arquivado:true}},"Arquivado. Veja em Serviços > Arquivados");return}
+  if(t.dataset.unarq){act("updateServico",{id:t.dataset.unarq,fields:{arquivado:false}},"Serviço restaurado");return}
+  if(t.dataset.toggarq){S.showArq=!S.showArq;render();return}
+  if(t.dataset.delsv){S.confirmSv=t.dataset.delsv;render();return}
+  if(t.dataset.delsvno){S.confirmSv=null;render();return}
+  if(t.dataset.delsvok){S.confirmSv=null;act("deleteServico",{id:t.dataset.delsvok},"Serviço excluído");return}
   if(t.dataset.reabrir){var s2=current();act("updateServico",{id:s2.id,fields:{status:"aberto"}},"Serviço reaberto");return}
 });
 app.addEventListener("keydown",function(e){if(e.key==="Enter"&&e.target.id==="ffala"){e.preventDefault();e.target.blur();falar()}});
@@ -562,19 +614,27 @@ app.addEventListener("submit",function(e){
     var doc={servicoId:sv.id,categoria:S.form.cat,descricao:(S.form.desc||"").trim(),valor:r2(v),pagoPor:S.eu,data:S.form.data||today()};
     act("addGasto",doc,"Lançado: "+brl(doc.valor)).then(function(ok){if(ok){S.form.valor="";S.form.desc="";S.form.cat="";render()}});
     return}
+  if(id==="fvals"){
+    var sv3=current(),vt3=parseBRL(document.getElementById("ev").value),en3=parseBRL(document.getElementById("ee").value);
+    if(!(vt3>0)){toast("Informe o valor do serviço.");return}
+    if(!(en3>=0)||en3>vt3){toast("A entrada precisa estar entre R$ 0 e o valor do serviço.");return}
+    act("updateServico",{id:sv3.id,fields:{valorTotal:r2(vt3),entradaValor:r2(en3),entradaPct:r2(en3/vt3*100)}},"Valores salvos");
+    return}
   if(id==="fnovo"){
     var nome=document.getElementById("nn").value.trim(),vt=parseBRL(document.getElementById("nv").value),por=document.getElementById("np").value;
-    var ep=Math.max(0,Math.min(100,parseFloat(document.getElementById("ne").value)||0)),dp=Math.max(0,Math.min(100,parseFloat(document.getElementById("nd").value)||0));
+    var ev0=parseBRL(document.getElementById("ne").value),dp=Math.max(0,Math.min(100,parseFloat(document.getElementById("nd").value)||0));
     if(!nome||!(vt>0)){toast("Preencha o nome e o valor total.");return}
+    if(!(ev0>=0)){toast("Informe o valor da entrada.");return}
+    if(ev0>vt){toast("A entrada não pode ser maior que o valor do serviço.");return}
     if(!por){toast("Escolha quem recebeu a entrada.");return}
     var before=S.servicos.map(function(s){return s.id});
-    act("addServico",{nome:nome,valorTotal:r2(vt),entradaPct:ep,divisaoA:dp,entradaPor:por},"Serviço criado").then(function(ok){
+    act("addServico",{nome:nome,valorTotal:r2(vt),entradaValor:r2(ev0),entradaPct:r2(ev0/vt*100),divisaoA:dp,entradaPor:por},"Serviço criado").then(function(ok){
       if(ok){var n=S.servicos.filter(function(s){return before.indexOf(s.id)<0})[0];if(n){S.sel=n.id;lsSet("acerto.sel",n.id)}go("lancar")}});
     return}
   if(id==="fcfg"||id==="fsetup"){
     var p=id==="fsetup"?"s":"c";
     var cfg={socios:[document.getElementById(p+"1").value.trim(),document.getElementById(p+"2").value.trim()],
-      entradaPct:Math.max(0,Math.min(100,parseFloat(document.getElementById(p+"3").value)||0)),divisaoA:Math.max(0,Math.min(100,parseFloat(document.getElementById(p+"4").value)||0))};
+      entradaPct:(S.cfg&&S.cfg.entradaPct!=null?S.cfg.entradaPct:50),divisaoA:Math.max(0,Math.min(100,parseFloat(document.getElementById(p+"4").value)||0))};
     if(!cfg.socios[0]||!cfg.socios[1]||cfg.socios[0]===cfg.socios[1]){toast("Informe dois nomes diferentes.");return}
     act("saveConfig",cfg,"Salvo");
   }
